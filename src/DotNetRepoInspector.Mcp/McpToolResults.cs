@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
@@ -38,8 +39,14 @@ internal static class McpToolResults
             },
             isError: true);
 
+    // Keep the inspection contract independent of MCP SDK serializer defaults.
+    private static readonly JsonSerializerOptions _toolDataJsonOptions = new(McpJsonUtilities.DefaultOptions)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
     public static JsonNode SerializeToNode<T>(T value) =>
-        JsonSerializer.SerializeToNode(value, McpJsonUtilities.DefaultOptions)!;
+        JsonSerializer.SerializeToNode(value, _toolDataJsonOptions)!;
 
     private static CallToolResult Create(JsonNode response, bool isError)
     {
