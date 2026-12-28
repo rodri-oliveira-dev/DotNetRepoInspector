@@ -3,16 +3,16 @@
 # Use the patched .NET 8 SDK from Debian 12 and the patched .NET 10 SDK
 # from Ubuntu 24.04 Noble for linux/amd64 and linux/arm64. Both supply
 # compatible .NET installation trees; pin multi-platform manifests by digest.
-# The .NET 10 SDK digest below is the 10.0.404 (10.0.15 runtime) Noble image.
+# The .NET 10 SDK digest below is the 10.0.405 (10.0.16 runtime) Noble image.
 FROM mcr.microsoft.com/dotnet/sdk:8.0.428-bookworm-slim@sha256:1b955f179b02df4f0eb5fadedaa898cbe44d620a64aab52eec72c8e91d1355b5 AS dotnet8
 
 # This stage follows TARGETPLATFORM and provides the architecture-correct .NET 10
 # muxer/runtime/SDK files copied into the final multi-architecture image.
-FROM mcr.microsoft.com/dotnet/sdk:10.0-noble@sha256:cf3f65c82e25016f002204a1940137934f5a368b4fa7084b6b744b08a4832eff AS dotnet10
+FROM mcr.microsoft.com/dotnet/sdk:10.0-noble@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60 AS dotnet10
 
 # The application itself is framework-dependent/architecture-neutral, so compile
 # on BUILDPLATFORM to avoid emulating the SDK during the publish stage.
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0-noble@sha256:cf3f65c82e25016f002204a1940137934f5a368b4fa7084b6b744b08a4832eff AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0-noble@sha256:20ea3ff66cb468380b277c332b64cf816a385e44179a11f43fbd9385de4b0f60 AS build
 
 ARG PRODUCT_VERSION=0.0.0
 ARG REPOSITORY_COMMIT=local
@@ -33,12 +33,22 @@ RUN dotnet restore ./src/DotNetRepoInspector.Cli/DotNetRepoInspector.Cli.csproj 
 # then copy only the .NET installation required for SDK selection and MSBuild
 # inspection. Noble avoids the Azure Linux package findings seen in the previous
 # composition while preserving Microsoft's supported container baseline.
-FROM mcr.microsoft.com/dotnet/runtime-deps:10.0.15-noble@sha256:29940fa004965aebb98cf9629ecc139be9115c9469601111ed0a7830cb61b3d0 AS final
+FROM mcr.microsoft.com/dotnet/runtime-deps:10.0.16-noble@sha256:14ef568e29509363c849d0817d7cce71220d0c8b14d30911546320c956c09329 AS final
 
-# Refresh the patched Ubuntu apt package to address CVE-2026-109518.
-# Keep the package version pinned to make the security remediation auditable.
+# Refresh patched Ubuntu packages for CVE-2026-109518 and CVE-2026-136270.
+# Ubuntu mirrors may retire superseded package revisions. Install the current
+# candidates and enforce the original security floors instead of exact pins.
+# Keep Hadolint's version-pin exception scoped to this minimum-version check.
+# hadolint ignore=DL3008
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends apt=2.8.4ubuntu0.1 \
+    && apt-get install --yes --no-install-recommends \
+        apt \
+        libc-bin \
+        libc6 \
+    && dpkg-query -W -f='${Package}=${Version}\n' apt libc-bin libc6 \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge '2.8.4ubuntu0.1' \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc-bin)" ge '2.39-0ubuntu8.13' \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge '2.39-0ubuntu8.13' \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=dotnet10 /usr/share/dotnet/ /usr/share/dotnet/
@@ -69,10 +79,12 @@ ENV DOTNET_CLI_HOME=/tmp/dotnet-home \
     XDG_CACHE_HOME=/tmp/.cache
 
 # runtime-deps intentionally has no dotnet executable. Expose the copied muxer,
-# remove optional .NET 8 SDK tooling that is not part of the Inspector contract,
-# and prepare the documented source/output mount points for the non-root app user.
+# remove optional SDK tooling outside the Inspector contract (.NET 8 formatting
+# and .NET 10 JWT development tooling affected by CVE-2026-128145), and prepare
+# the documented source/output mount points for the non-root app user.
 RUN ln --symbolic /usr/share/dotnet/dotnet /usr/bin/dotnet \
     && rm -rf /usr/share/dotnet/sdk/8.0.*/DotnetTools/dotnet-format \
+        /usr/share/dotnet/sdk/10.0.*/DotnetTools/dotnet-user-jwts \
     && mkdir --parents /repo /artifacts \
     && chown "$APP_UID:$APP_UID" /repo /artifacts
 
